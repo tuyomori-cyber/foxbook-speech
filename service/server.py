@@ -101,6 +101,14 @@ class SpeechSocketServer:
                     except OSError as exc:
                         events = [self.state._error(None, "ENGINE_START_FAILED", str(exc))]
                 else:
+                    if request == {"version": 1, "action": "stop_wakeword"}:
+                        await self._stop_wakeword(session_id)
+                    if (isinstance(request, dict) and set(request) == {"version", "action", "recordingId"}
+                            and request.get("version") == 1 and request.get("action") == "cancel_recording"
+                            and self.state.lease and self.state.lease.kind == "recording"
+                            and self.state.lease.session_id == session_id
+                            and self.state.lease.recording_id == request.get("recordingId")):
+                        await self._cancel(session_id)
                     if (isinstance(request, dict) and request.get("action") == "stop_tuner"
                             and set(request) == {"version", "action", "tunerId"} and request.get("version") == 1
                             and self.state.lease and self.state.lease.kind == "tuner"
@@ -131,17 +139,20 @@ class SpeechSocketServer:
                     except (OSError, ValueError) as exc:
                         self.state.handle(session_id, {"version": 1, "action": "stop_tuner", "tunerId": events[0]["tunerId"]})
                         events = [self.state._error(None, "WAKEWORD_START_FAILED", str(exc))]
-                await emit(events)
                 if isinstance(request, dict) and request.get("action") == "start_wakeword" and events and events[0].get("event") == "wakeword_waiting":
                     try:
-                        process = await asyncio.create_subprocess_exec(*self._wakeword_command(), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-                                                                       start_new_session=True)
-                        self.wakeword_processes[session_id] = process
-                        self.wakeword_tasks[session_id] = asyncio.create_task(self._watch_wakeword(session_id, process, emit))
+                        process = self.wakeword_processes.get(session_id)
+                        if process is None or process.returncode is not None:
+                            if process is not None:
+                                await self._stop_wakeword(session_id)
+                            process = await asyncio.create_subprocess_exec(*self._wakeword_command(), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                                                                           start_new_session=True)
+                            self.wakeword_processes[session_id] = process
+                            self.wakeword_tasks[session_id] = asyncio.create_task(self._watch_wakeword(session_id, process, emit))
                     except (OSError, ValueError) as exc:
-                        await emit([self.state._error(None, "WAKEWORD_START_FAILED", str(exc))])
-                elif isinstance(request, dict) and request.get("action") == "stop_wakeword":
-                    await self._stop_wakeword(session_id)
+                        self.state.sessions[session_id].wakeword_active = False
+                        events = [self.state._error(None, "WAKEWORD_START_FAILED", str(exc))]
+                await emit(events)
                 if isinstance(request, dict) and request.get("action") == "start_recording" and events and events[0].get("event") == "started":
                     self.auto_stopped.pop(session_id, None)
                     try:
@@ -155,18 +166,16 @@ class SpeechSocketServer:
                     job = self.jobs.get(session_id)
                     if job:
                         self.tasks[session_id] = asyncio.create_task(self._finish(session_id, job, events[0]["recordingId"], self.state.lease.engine if self.state.lease else "whisper", emit))
-                elif isinstance(request, dict) and request.get("action") == "cancel_recording" and events and events[0].get("event") == "cancelled":
-                    await self._cancel(session_id)
         except (EOFError, ConnectionError, BrokenPipeError):
             pass
         except (ValueError, UnicodeError, json.JSONDecodeError):
             await self._write(writer, {"type": "rejected", "code": "INVALID_MESSAGE"})
         finally:
             if session_id is not None:
-                self.state.disconnect(session_id)
                 await self._cancel(session_id)
                 self.auto_stopped.pop(session_id, None)
                 await self._stop_wakeword(session_id)
+                self.state.disconnect(session_id)
             writer.close()
             try:
                 await writer.wait_closed()
@@ -193,6 +202,8 @@ class SpeechSocketServer:
                     # Release the microphone before notifying the client; it
                     # will immediately request the short command recording.
                     await self._terminate_wakeword_process(process)
+                    if tuner_id is None and session_id in self.state.sessions:
+                        self.state.sessions[session_id].wakeword_active = False
                     if tuner_id is not None:
                         lease = self.state.lease
                         if lease and lease.kind == "tuner" and lease.session_id == session_id and lease.recording_id == tuner_id:
@@ -210,6 +221,8 @@ class SpeechSocketServer:
             if self.wakeword_processes.get(session_id) is process:
                 self.wakeword_processes.pop(session_id, None)
                 self.wakeword_tasks.pop(session_id, None)
+                if tuner_id is None and session_id in self.state.sessions:
+                    self.state.sessions[session_id].wakeword_active = False
 
     async def _stop_wakeword(self, session_id) -> None:
         process = self.wakeword_processes.pop(session_id, None)
@@ -263,9 +276,9 @@ class SpeechSocketServer:
                 lease = self.state.lease
                 if not lease or lease.session_id != session_id or lease.recording_id != recording_id or lease.phase != "recording":
                     return
-                events = self.state.fail(session_id, "RECORDING_FAILED", detail or "録音が途中で終了しました。")
                 self.jobs.pop(session_id, None)
                 await self.whisper.cancel(job)
+                events = self.state.fail(session_id, "RECORDING_FAILED", detail or "録音が途中で終了しました。")
                 self._release_reazon(session_id, recording_id)
                 await emit(events)
                 return

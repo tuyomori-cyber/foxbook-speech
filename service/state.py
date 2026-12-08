@@ -91,8 +91,8 @@ class SpeechState:
                                 engineStatus="ready" if session.engine in session.ready_engines else "uninitialized",
                                 engineGeneration=self.engine_generations[session.engine])]
         if action == "start_wakeword":
-            if self.lease:
-                return [self._error(self.lease.recording_id, "BUSY", "他の録音または認識を処理中です。")]
+            if self.lease or any(s.wakeword_active for key, s in self.sessions.items() if key != session_id):
+                return [self._error(self.lease.recording_id if self.lease else None, "BUSY", "他の音声待機、録音または認識を処理中です。")]
             if not session.microphone_ready or session.engine not in session.ready_engines:
                 return [self._error(None, "NOT_READY", "マイクと認識エンジンの準備が必要です。")]
             session.wakeword_active = True
@@ -101,8 +101,8 @@ class SpeechState:
             session.wakeword_active = False
             return [self._event("wakeword_stopped", state="idle")]
         if action == "start_tuner":
-            if self.lease:
-                return [self._error(self.lease.recording_id, "BUSY", "他の録音または認識を処理中です。")]
+            if self.lease or any(s.wakeword_active for key, s in self.sessions.items() if key != session_id):
+                return [self._error(self.lease.recording_id if self.lease else None, "BUSY", "他の音声待機、録音または認識を処理中です。")]
             if not session.microphone_ready:
                 return [self._error(None, "MICROPHONE_NOT_READY", "マイクの確認が完了していません。")]
             tuner_id = secrets.token_hex(16)
@@ -117,8 +117,8 @@ class SpeechState:
             self.lease = None
             return [self._event("tuner_stopped", tunerId=tuner_id, state="idle")]
         if action == "start_recording":
-            if self.lease:
-                return [self._error(self.lease.recording_id, "BUSY", "他の録音または認識を処理中です。")]
+            if self.lease or any(s.wakeword_active for s in self.sessions.values()):
+                return [self._error(self.lease.recording_id if self.lease else None, "BUSY", "他の音声待機、録音または認識を処理中です。")]
             if not session.microphone_ready:
                 return [self._error(None, "MICROPHONE_NOT_READY", "マイクの確認が完了していません。")]
             if session.engine not in session.ready_engines:

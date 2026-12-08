@@ -4,6 +4,8 @@
 
 ## 現在
 
+- [ ] 【音声待機の回収・排他】同一接続のKWS重複開始防止、別接続の録音・チューナー・KWSとの排他、停止後応答を実装し自動試験済み。利用者がFirefoxで非アクティブ化・復帰、チューナーとメトロノーム切替、ブラウザ終了時の解放を確認。Voice Editorとの競合は実機未確認。BUSY後の自動再試行は未実装。
+
 - [ ] 【共通音声操作API 試作】利用者がTHE SESSION TOOLSのBPM +5、対象非アクティブ時の拒否、拡張無効化時の接続エラーを確認。ダミー対象で正常・遅延応答・遅延実行・操作無応答・定義取得無応答の5条件と、ポップアップ終了後の遅延実行も期待どおりと確認。端末・Firefoxバージョンは未記録。正式な管理拡張ID、登録・再試行方式、APIは未決定。[試作手順](assistant-ui/exchange-probe/README.md)
 
 - [ ] 【管理層の実行方式】予約イベント実行、ダミーHostの90秒後・300秒後イベント受信とPID一致、再読み込み後の再接続、別試行でのHost再読み込み前後の回収を利用者が確認済み。Firefoxバージョン・他の開いていた画面は未記録。独立管理プロセスからFirefoxへの通知・配送と実音声は未検証。[検討](../foxbook/docs/decisions/音声アシスタント実行方式_検討.md)
@@ -17,7 +19,7 @@
 - [ ] 【チューナー音声終了】チューナーlease中のKWS終了検出と1.5秒の猶予を実装し、検出・手動停止・異常終了を自動試験した。「みらい」の実マイク・Firefoxでの単独終了は未確認。
 
 - [ ] 【THE SESSION TOOLS音声操作v1】Native Messaging、ネイティブKWS、3秒ReazonSpeech、結果後の再待機と再生・停止／BPM／音量／Division操作を実機確認済み。音色は対象外。切断回収、Voice Editorとの同時利用、Surface、KWSと録音の自動試験を残す。Voice Editorの任意録音経路は変更しない。
-- [ ] 【THE SESSION TOOLSチューナー】単一入力をKWSと音程解析で共有し、点メーター・基準ピッチ保存・非アクティブ時の回収・復帰を実装した。非アクティブ時の回収・復帰、Voice Editorとの競合・切断は実機未確認。[THE SESSION TOOLS仕様](../THE-SESSION-TOOLS/specification/THE%20SESSION%20TOOLS_仕様書v0.2.md)
+- [ ] 【THE SESSION TOOLSチューナー】単一入力をKWSと音程解析で共有し、点メーター・基準ピッチ保存・非アクティブ時の回収・復帰を実装した。利用者がチューナーとメトロノームの切替時の解放を確認。Voice Editorとの競合・切断は実機未確認。[THE SESSION TOOLS仕様](../THE-SESSION-TOOLS/specification/THE%20SESSION%20TOOLS_仕様書v0.2.md)
 - [x] 【FOX過去比較】USBマイク・閾値0.25のネイティブ版はCPU 7.24〜8.06%・RSS 52,608KiB、Python版はCPU 11.58〜11.86%・RSS 68,244〜68,252KiB。比較時の詳細は[検討メモ](specification/ウェイクワード常時待機検討.md)を参照。今後は「みらい」を優先する。
 - [ ] THE SESSION TOOLS利用中のKWS待機、KWS停止から3秒ReazonSpeech録音への引継ぎ、結果後の再待機は実装・実機確認済み。複数接続の所有権、最後の切断や異常終了での停止・回収、Voice Editorとの同時利用、KWSと録音の自動試験は未完了。
 - [x] dynabook G83/HSでは既定ALSAのKWS初期化が`Operation not permitted`で失敗し、PortAudioも既定入力を発見できなかった。`arecord`入力方式を追加し、実マイクで検出できることを確認した。

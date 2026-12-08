@@ -70,6 +70,22 @@ class SpeechStateTest(unittest.TestCase):
         self.ready(self.voice)
         self.assertEqual(self.request(self.voice, "start_recording")["event"], "started")
 
+    def test_wakeword_is_exclusive_across_connections(self) -> None:
+        self.ready(self.voice)
+        self.ready(self.other)
+        self.assertEqual(self.request(self.other, "start_wakeword")["event"], "wakeword_waiting")
+        for action in ("start_recording", "start_wakeword", "start_tuner"):
+            self.assertEqual(self.request(self.voice, action)["code"], "BUSY")
+        self.assertEqual(self.request(self.other, "start_recording")["code"], "BUSY")
+        self.state.disconnect(self.other)
+        started = self.request(self.voice, "start_recording")
+        self.assertEqual(started["event"], "started")
+        self.other = self.state.connect(OTHER)
+        self.assertEqual(self.request(self.other, "start_wakeword")["code"], "BUSY")
+        self.request(self.voice, "cancel_recording", recordingId=started["recordingId"])
+        self.ready(self.other)
+        self.assertEqual(self.request(self.other, "start_wakeword")["event"], "wakeword_waiting")
+
 
 if __name__ == "__main__":
     unittest.main()

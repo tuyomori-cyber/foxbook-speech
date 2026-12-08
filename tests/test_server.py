@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from service.server import DEFAULT_WHISPER, PROJECT_ROOT, start_server
 from service.state import SpeechState
@@ -61,6 +62,23 @@ class FakeRecording:
 
     async def wait(self):
         await self.done.wait()
+        return self.returncode
+
+
+class FakeWakewordProcess:
+    def __init__(self):
+        self.pid = None
+        self.returncode = None
+        self.stdout = asyncio.StreamReader()
+
+    def terminate(self):
+        self.returncode = -15
+        self.stdout.feed_eof()
+
+    def kill(self):
+        self.terminate()
+
+    async def wait(self):
         return self.returncode
 
 
@@ -126,6 +144,98 @@ class SpeechSocketServerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await reader.readline(), b"")
         writer.close()
         await writer.wait_closed()
+
+    async def test_repeated_wakeword_start_stop_and_disconnect(self) -> None:
+        processes = []
+
+        async def spawn(*_args, **_kwargs):
+            process = FakeWakewordProcess()
+            processes.append(process)
+            return process
+
+        with patch("service.server.SpeechSocketServer._wakeword_command", return_value=["fake"]), \
+             patch("service.server.asyncio.create_subprocess_exec", side_effect=spawn):
+            reader, writer, _ = await self.open(VOICE)
+            for request in (
+                {"version": 1, "action": "prepare_microphone"},
+                {"version": 1, "action": "prepare_engine", "engine": "whisper"},
+                {"version": 1, "action": "start_wakeword"},
+                {"version": 1, "action": "start_wakeword"},
+            ):
+                await self.send(writer, request)
+                response = await self.receive(reader)
+            self.assertEqual(response["event"], "wakeword_waiting")
+            self.assertEqual(len(processes), 1)
+            await self.send(writer, {"version": 1, "action": "stop_wakeword"})
+            self.assertEqual((await self.receive(reader))["event"], "wakeword_stopped")
+            self.assertEqual(processes[0].returncode, -15)
+            await self.send(writer, {"version": 1, "action": "start_wakeword"})
+            self.assertEqual((await self.receive(reader))["event"], "wakeword_waiting")
+            self.assertEqual(len(processes), 2)
+            writer.close()
+            await writer.wait_closed()
+            for _ in range(100):
+                if processes[1].returncode is not None:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(processes[1].returncode, -15)
+
+    async def test_wakeword_start_failure_does_not_report_waiting(self) -> None:
+        with patch("service.server.SpeechSocketServer._wakeword_command", return_value=["fake"]), \
+             patch("service.server.asyncio.create_subprocess_exec", side_effect=OSError("failed")):
+            reader, writer, _ = await self.open(VOICE)
+            for request in (
+                {"version": 1, "action": "prepare_microphone"},
+                {"version": 1, "action": "prepare_engine", "engine": "whisper"},
+                {"version": 1, "action": "start_wakeword"},
+            ):
+                await self.send(writer, request)
+                response = await self.receive(reader)
+            self.assertEqual(response["code"], "WAKEWORD_START_FAILED")
+            writer.close()
+            await writer.wait_closed()
+
+    async def test_wakeword_blocks_recording_until_process_has_stopped(self) -> None:
+        process = FakeWakewordProcess()
+        stopping = asyncio.Event()
+        finish_stop = asyncio.Event()
+
+        async def terminate(p):
+            stopping.set()
+            await finish_stop.wait()
+            p.terminate()
+
+        with patch("service.server.SpeechSocketServer._wakeword_command", return_value=["fake"]), \
+             patch("service.server.asyncio.create_subprocess_exec", return_value=process), \
+             patch("service.server.SpeechSocketServer._terminate_wakeword_process", side_effect=terminate):
+            voice_reader, voice_writer, _ = await self.open(VOICE)
+            other_reader, other_writer, _ = await self.open(OTHER)
+            for reader, writer in ((voice_reader, voice_writer), (other_reader, other_writer)):
+                for request in ({"version": 1, "action": "prepare_microphone"},
+                                {"version": 1, "action": "prepare_engine", "engine": "whisper"}):
+                    await self.send(writer, request)
+                    await self.receive(reader)
+            await self.send(other_writer, {"version": 1, "action": "start_wakeword"})
+            self.assertEqual((await self.receive(other_reader))["event"], "wakeword_waiting")
+            await self.send(other_writer, {"version": 1, "action": "stop_wakeword"})
+            await asyncio.wait_for(stopping.wait(), 1)
+            await self.send(voice_writer, {"version": 1, "action": "start_recording"})
+            self.assertEqual((await self.receive(voice_reader))["code"], "BUSY")
+            finish_stop.set()
+            self.assertEqual((await self.receive(other_reader))["event"], "wakeword_stopped")
+            await self.send(voice_writer, {"version": 1, "action": "start_recording"})
+            started = await self.receive(voice_reader)
+            self.assertEqual(started["event"], "started")
+            await self.send(other_writer, {"version": 1, "action": "start_wakeword"})
+            self.assertEqual((await self.receive(other_reader))["code"], "BUSY")
+            await self.send(voice_writer, {"version": 1, "action": "cancel_recording", "recordingId": started["recordingId"]})
+            self.assertEqual((await self.receive(voice_reader))["event"], "cancelled")
+            await self.send(other_writer, {"version": 1, "action": "start_wakeword"})
+            self.assertEqual((await self.receive(other_reader))["event"], "wakeword_waiting")
+            voice_writer.close()
+            other_writer.close()
+            await voice_writer.wait_closed()
+            await other_writer.wait_closed()
 
     async def test_socket_session_owns_lease_and_disconnect_releases_it(self) -> None:
         first_reader, first_writer, opened = await self.open(VOICE)
